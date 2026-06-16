@@ -1,0 +1,180 @@
+module Native.Navigation exposing
+    ( NavStack, Transition(..)
+    , single, fromList
+    , push, pop, popN, replace, replaceTop, reset
+    , current, depth, toList, isRoot
+    , map
+    )
+
+{-| A **pure-value navigation stack** — no native code, fully unit-testable on Linux.
+
+A `NavStack route` is just a non-empty stack of route values you define (a custom type, a
+record, a String — whatever your app routes on). Navigation is ordinary `update`: you keep a
+`NavStack` in your model and transform it with `push`/`pop`/`replace`. There is no router,
+no effect, no native call — pushing a screen is as referentially transparent as appending to
+a list. The host-side back button (`Native.Lifecycle.backPressed`) typically maps to a `pop`;
+this module never talks to the host itself.
+
+Why a non-empty stack: an app is always *somewhere*, so there is always a `current` route.
+`pop` on a single-element stack is a no-op (you cannot pop the root) — model "leave the app"
+with `Native.Lifecycle.allowDefaultBack`, not by emptying the stack.
+
+The `Transition` tag is advisory metadata a renderer may read to pick an animation; the stack
+itself is animation-agnostic.
+
+    import Native.Navigation as Nav
+
+    type Route = Home | Detail Int | Settings
+
+    type alias Model = { nav : Nav.NavStack Route }
+
+    init = { nav = Nav.single Home }
+
+    update msg model =
+        case msg of
+            OpenDetail id -> { model | nav = Nav.push (Detail id) model.nav }
+            Back          -> { model | nav = Nav.pop model.nav }
+
+    view model =
+        case Nav.current model.nav of
+            Home     -> homeView
+            Detail i -> detailView i
+            Settings -> settingsView
+
+@docs NavStack, Transition
+@docs single, fromList
+@docs push, pop, popN, replace, replaceTop, reset
+@docs current, depth, toList, isRoot
+@docs map
+
+-}
+
+
+{-| A non-empty stack of routes. The head is the current (top) screen; the tail is the
+back history, nearest-first. Construct with [`single`](#single) or [`fromList`](#fromList);
+never empty by construction. -}
+type NavStack route
+    = NavStack route (List route)
+
+
+{-| Advisory transition hint a renderer may use to animate a navigation change. Not enforced
+by the stack — `push` is `Push`, `pop` is `Pop`, a `replace` is `Replace`, and a hard `reset`
+is `None`. Carry it alongside the stack in your model if you animate.
+-}
+type Transition
+    = Push
+    | Pop
+    | Replace
+    | None
+
+
+
+-- CONSTRUCT
+
+
+{-| A stack with a single root route. -}
+single : route -> NavStack route
+single route =
+    NavStack route []
+
+
+{-| Build a stack from a top route plus the back history below it (nearest-first). The first
+argument is the current screen, so `fromList Home [Settings]` has `Home` on top of `Settings`.
+-}
+fromList : route -> List route -> NavStack route
+fromList top rest =
+    NavStack top rest
+
+
+
+-- TRANSFORM
+
+
+{-| Push a route onto the stack; it becomes [`current`](#current). The previous top moves into
+the history. -}
+push : route -> NavStack route -> NavStack route
+push route (NavStack top rest) =
+    NavStack route (top :: rest)
+
+
+{-| Pop the current route, revealing the one beneath. A no-op on a root-only stack (you cannot
+pop the root — there must always be a current route). -}
+pop : NavStack route -> NavStack route
+pop ((NavStack _ rest) as stack) =
+    case rest of
+        [] ->
+            stack
+
+        next :: below ->
+            NavStack next below
+
+
+{-| Pop up to `n` routes, never past the root. `popN 0` is a no-op; `popN 1` equals
+[`pop`](#pop); a count larger than the history pops back to the root. -}
+popN : Int -> NavStack route -> NavStack route
+popN n stack =
+    if n <= 0 then
+        stack
+
+    else
+        popN (n - 1) (pop stack)
+
+
+{-| Replace the WHOLE stack with a single route (clears the back history). The "log out → land
+on a fresh root" move. -}
+replace : route -> NavStack route -> NavStack route
+replace route _ =
+    single route
+
+
+{-| Replace only the current (top) route, keeping the history. The "swap this screen, but Back
+still goes where it would have" move. -}
+replaceTop : route -> NavStack route -> NavStack route
+replaceTop route (NavStack _ rest) =
+    NavStack route rest
+
+
+{-| Reset to an explicit stack (top + history). The general form behind [`replace`](#replace)
+when you want to seed history too — e.g. deep-linking to a Detail with Home beneath it. -}
+reset : route -> List route -> NavStack route
+reset top rest =
+    NavStack top rest
+
+
+
+-- READ
+
+
+{-| The current (top) route — always present (the stack is non-empty by construction). -}
+current : NavStack route -> route
+current (NavStack top _) =
+    top
+
+
+{-| How many routes are on the stack, including the root (always >= 1). -}
+depth : NavStack route -> Int
+depth (NavStack _ rest) =
+    1 + List.length rest
+
+
+{-| The whole stack as a list, current-first (the root is last). -}
+toList : NavStack route -> List route
+toList (NavStack top rest) =
+    top :: rest
+
+
+{-| Whether the stack is at its root (nothing to pop). When this is `True`, a back press
+should fall through to the system (`Native.Lifecycle.allowDefaultBack`) rather than `pop`. -}
+isRoot : NavStack route -> Bool
+isRoot (NavStack _ rest) =
+    List.isEmpty rest
+
+
+
+-- MAP
+
+
+{-| Transform every route in the stack (e.g. to embed a child app's routes in a parent's). -}
+map : (a -> b) -> NavStack a -> NavStack b
+map f (NavStack top rest) =
+    NavStack (f top) (List.map f rest)

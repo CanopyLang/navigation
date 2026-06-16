@@ -1,0 +1,431 @@
+effect module Native.Lifecycle where { command = MyCmd, subscription = MySub } exposing
+    ( AppState(..), MemoryLevel(..)
+    , appState, memoryPressure, onBackPressed
+    , allowDefaultBack
+    )
+
+{-| App lifecycle signals — the `canopy/navigation` capability's reactive half.
+
+Built on `canopy/native`'s `Native.Module`, this exposes the OS lifecycle events an app
+reacts to as **streaming subscriptions**, plus one `Cmd`. Because it has `subscription`s it is
+an `effect module` (the only kind allowed to declare one), exactly like `Http` and
+`canopy/billing`: the live feeds are `Sub`s built on `Native.Module.callStreaming`, and the
+one escape hatch is a `Cmd` built on `Native.Module.call`. Nothing binary crosses — every
+payload is small JSON.
+
+  - [`appState`](#appState) — foreground/background transitions (Android
+    `ProcessLifecycleOwner`; iOS `UIApplication` notifications). Pause timers, flush state, or
+    refresh on resume.
+  - [`memoryPressure`](#memoryPressure) — the OS asking you to free memory (Android
+    `onTrimMemory`; iOS `didReceiveMemoryWarning`). Drop image caches / large blobs here.
+  - [`onBackPressed`](#onBackPressed) — the Android hardware/gesture back. While you subscribe,
+    back is INTERCEPTED and routed to your `update` (typically a `Native.Navigation.pop`); to
+    let the system handle it (leave the app), call [`allowDefaultBack`](#allowDefaultBack).
+
+The host module is `com.canopyhost.modules.LifecycleModule` (Android). On iOS these map to a
+`Lifecycle` `NativeModule` over the equivalent UIKit notifications. The current value is primed
+on subscribe, so a fresh subscriber gets the right state at once without waiting for a change.
+
+    import Native.Lifecycle as Life
+    import Native.Navigation as Nav
+
+    subscriptions model =
+        Sub.batch
+            [ Life.appState AppStateChanged
+            , Life.memoryPressure MemoryWarned
+            , Life.onBackPressed (always BackPressed)
+            ]
+
+    update msg model =
+        case msg of
+            BackPressed ->
+                if Nav.isRoot model.nav then
+                    ( model, Life.allowDefaultBack )   -- leave the app
+                else
+                    ( { model | nav = Nav.pop model.nav }, Cmd.none )
+
+@docs AppState, MemoryLevel
+@docs appState, memoryPressure, onBackPressed
+@docs allowDefaultBack
+
+-}
+
+import Json.Decode as Decode
+import Json.Encode as Encode
+import Native.Module as NM
+import Process
+import Task exposing (Task)
+
+
+
+-- TYPES
+
+
+{-| Whether the app is in the [`Foreground`](#AppState) (visible, interactive) or
+[`Background`](#AppState) (not visible; on Android, below the last `ON_STOP`). -}
+type AppState
+    = Foreground
+    | Background
+
+
+{-| How urgently the OS wants memory freed, bucketed into a small stable taxonomy:
+
+  - `ModerateMemory` — the app is backgrounded or under mild pressure; trim caches you can
+    cheaply rebuild.
+  - `LowMemory` — running low while foregrounded; drop everything non-essential.
+  - `CriticalMemory` — the strongest signal (Android `TRIM_MEMORY_COMPLETE` /
+    `RUNNING_CRITICAL`, `onLowMemory`); you are a likely kill candidate — free aggressively.
+-}
+type MemoryLevel
+    = ModerateMemory
+    | LowMemory
+    | CriticalMemory
+
+
+
+-- DECODERS (internal)
+
+
+appStateDecoder : Decode.Decoder AppState
+appStateDecoder =
+    Decode.field "state" Decode.string
+        |> Decode.andThen
+            (\s ->
+                case s of
+                    "foreground" ->
+                        Decode.succeed Foreground
+
+                    "background" ->
+                        Decode.succeed Background
+
+                    _ ->
+                        Decode.fail ("unknown app state: " ++ s)
+            )
+
+
+memoryLevelDecoder : Decode.Decoder MemoryLevel
+memoryLevelDecoder =
+    Decode.field "level" Decode.string
+        |> Decode.andThen
+            (\s ->
+                case s of
+                    "moderate" ->
+                        Decode.succeed ModerateMemory
+
+                    "low" ->
+                        Decode.succeed LowMemory
+
+                    "critical" ->
+                        Decode.succeed CriticalMemory
+
+                    _ ->
+                        Decode.fail ("unknown memory level: " ++ s)
+            )
+
+
+
+-- SUBSCRIPTIONS
+
+
+{-| Subscribe to foreground/background transitions. The current state is delivered immediately
+on subscribe, then on every change. -}
+appState : (AppState -> msg) -> Sub msg
+appState toMsg =
+    subscription (OnAppState toMsg)
+
+
+{-| Subscribe to memory-pressure events. Free caches / large native blobs in the handler. -}
+memoryPressure : (MemoryLevel -> msg) -> Sub msg
+memoryPressure toMsg =
+    subscription (OnMemory toMsg)
+
+
+{-| Subscribe to the Android hardware/gesture back button. While subscribed, back is
+intercepted and delivered here instead of finishing the activity; pair with
+[`allowDefaultBack`](#allowDefaultBack) to let the system handle it when you are at the root.
+The payload is unit (a back press carries no data). On iOS there is no hardware back, so this
+never fires — harmless to subscribe. -}
+onBackPressed : (() -> msg) -> Sub msg
+onBackPressed toMsg =
+    subscription (OnBack toMsg)
+
+
+
+-- COMMANDS
+
+
+{-| Let the system handle the current/next back press (finish the activity, leave the app).
+Call this from your `onBackPressed` handler when you have nothing left to pop. A no-op on
+platforms without a hardware back. -}
+allowDefaultBack : Cmd msg
+allowDefaultBack =
+    command (AllowDefaultBack)
+
+
+
+-- EFFECT MANAGER PLUMBING
+--
+-- Three independent streaming channels (appState / memoryPressure / backPressed) plus one
+-- one-shot Cmd. Each channel keeps at most ONE live streaming Process (shared across all of
+-- that channel's listeners), spawned on first listener and killed when the last goes away —
+-- the same one-stream-per-feed shape as Http.track / Billing.entitlementChanges, replicated
+-- per channel.
+
+
+type MyCmd msg
+    = AllowDefaultBack
+
+
+cmdMap : (a -> b) -> MyCmd a -> MyCmd b
+cmdMap _ AllowDefaultBack =
+    AllowDefaultBack
+
+
+type MySub msg
+    = OnAppState (AppState -> msg)
+    | OnMemory (MemoryLevel -> msg)
+    | OnBack (() -> msg)
+
+
+subMap : (a -> b) -> MySub a -> MySub b
+subMap func sub =
+    case sub of
+        OnAppState toMsg ->
+            OnAppState (toMsg >> func)
+
+        OnMemory toMsg ->
+            OnMemory (toMsg >> func)
+
+        OnBack toMsg ->
+            OnBack (toMsg >> func)
+
+
+
+-- STATE
+
+
+type alias State msg =
+    { appStatePid : Maybe Process.Id
+    , memoryPid : Maybe Process.Id
+    , backPid : Maybe Process.Id
+    , subs : List (MySub msg)
+    }
+
+
+init : Task Never (State msg)
+init =
+    Task.succeed (State Nothing Nothing Nothing [])
+
+
+type alias MyRouter msg =
+    Platform.Router msg SelfMsg
+
+
+
+-- A self message tags WHICH channel an event arrived on, so onSelfMsg routes it to the right
+-- listeners with the right decoder.
+
+
+type SelfMsg
+    = AppStateEvent Decode.Value
+    | MemoryEvent Decode.Value
+    | BackEvent Decode.Value
+
+
+onEffects : MyRouter msg -> List (MyCmd msg) -> List (MySub msg) -> State msg -> Task Never (State msg)
+onEffects router cmds subs state =
+    runCmds router cmds
+        |> Task.andThen (\_ -> updateSubs router subs state)
+
+
+runCmds : MyRouter msg -> List (MyCmd msg) -> Task Never ()
+runCmds router cmds =
+    case cmds of
+        [] ->
+            Task.succeed ()
+
+        AllowDefaultBack :: rest ->
+            -- Fire-and-forget the one-shot host Cmd; its result is unit and discarded. It
+            -- cannot meaningfully fail for the app (a missing host module just means there is
+            -- no hardware back to defer), so we absorb any error.
+            Process.spawn (Task.onError (\_ -> Task.succeed ()) (allowDefaultBackTask))
+                |> Task.andThen (\_ -> runCmds router rest)
+
+
+allowDefaultBackTask : Task NM.Error ()
+allowDefaultBackTask =
+    NM.call "Lifecycle" "allowDefaultBack" emptyArgs (Decode.succeed ())
+
+
+updateSubs : MyRouter msg -> List (MySub msg) -> State msg -> Task Never (State msg)
+updateSubs router subs state =
+    let
+        wantAppState =
+            List.any isAppState subs
+
+        wantMemory =
+            List.any isMemory subs
+
+        wantBack =
+            List.any isBack subs
+    in
+    ensure router "appState" AppStateEvent wantAppState state.appStatePid
+        |> Task.andThen
+            (\appPid ->
+                ensure router "memoryPressure" MemoryEvent wantMemory state.memoryPid
+                    |> Task.andThen
+                        (\memPid ->
+                            ensure router "backPressed" BackEvent wantBack state.backPid
+                                |> Task.map
+                                    (\backPid ->
+                                        { appStatePid = appPid
+                                        , memoryPid = memPid
+                                        , backPid = backPid
+                                        , subs = subs
+                                        }
+                                    )
+                        )
+            )
+
+
+{-| Ensure exactly one streaming process exists for a channel iff it is wanted: spawn one if
+wanted and none running; kill the running one if no longer wanted; otherwise keep it. -}
+ensure : MyRouter msg -> String -> (Decode.Value -> SelfMsg) -> Bool -> Maybe Process.Id -> Task Never (Maybe Process.Id)
+ensure router method tag wanted running =
+    case ( wanted, running ) of
+        ( True, Nothing ) ->
+            NM.callStreaming "Lifecycle" method emptyArgs (\v -> Platform.sendToSelf router (tag v))
+                |> Task.map Just
+                |> Task.onError (\_ -> Task.succeed Nothing)
+
+        ( False, Just pid ) ->
+            Process.kill pid
+                |> Task.andThen (\_ -> Task.succeed Nothing)
+
+        ( _, kept ) ->
+            Task.succeed kept
+
+
+isAppState : MySub msg -> Bool
+isAppState sub =
+    case sub of
+        OnAppState _ ->
+            True
+
+        _ ->
+            False
+
+
+isMemory : MySub msg -> Bool
+isMemory sub =
+    case sub of
+        OnMemory _ ->
+            True
+
+        _ ->
+            False
+
+
+isBack : MySub msg -> Bool
+isBack sub =
+    case sub of
+        OnBack _ ->
+            True
+
+        _ ->
+            False
+
+
+
+-- SELF MESSAGES (a streamed event -> the matching listeners)
+--
+-- Each self message carries the raw event for one channel. We decode it, then fan a
+-- Platform.sendToApp out to exactly the listeners that subscribed to that channel (a malformed
+-- event is dropped and the stream stays alive — never crash the manager). This is the same
+-- onSelfMsg shape as Billing.can, replicated per channel.
+
+
+onSelfMsg : MyRouter msg -> SelfMsg -> State msg -> Task Never (State msg)
+onSelfMsg router selfMsg state =
+    case selfMsg of
+        AppStateEvent raw ->
+            fanOut router state (Decode.decodeValue appStateDecoder raw) (appMessage state.subs)
+
+        MemoryEvent raw ->
+            fanOut router state (Decode.decodeValue memoryLevelDecoder raw) (memoryMessage state.subs)
+
+        BackEvent _ ->
+            -- Back carries no payload; deliver unit to every back listener.
+            sendAll router (backMessages state.subs)
+                |> Task.andThen (\_ -> Task.succeed state)
+
+
+{-| Decode-then-fan-out: if the event decoded, send the produced messages to the app; on a
+decode error drop it and keep the stream. `toMsgs` turns the decoded value into the list of
+caller messages (one per matching listener). -}
+fanOut : MyRouter msg -> State msg -> Result x a -> (a -> List msg) -> Task Never (State msg)
+fanOut router state decoded toMsgs =
+    case decoded of
+        Ok value ->
+            sendAll router (toMsgs value)
+                |> Task.andThen (\_ -> Task.succeed state)
+
+        Err _ ->
+            Task.succeed state
+
+
+sendAll : MyRouter msg -> List msg -> Task Never ()
+sendAll router msgs =
+    Task.sequence (List.map (Platform.sendToApp router) msgs)
+        |> Task.map (\_ -> ())
+
+
+appMessage : List (MySub msg) -> AppState -> List msg
+appMessage subs value =
+    List.filterMap
+        (\sub ->
+            case sub of
+                OnAppState toMsg ->
+                    Just (toMsg value)
+
+                _ ->
+                    Nothing
+        )
+        subs
+
+
+memoryMessage : List (MySub msg) -> MemoryLevel -> List msg
+memoryMessage subs value =
+    List.filterMap
+        (\sub ->
+            case sub of
+                OnMemory toMsg ->
+                    Just (toMsg value)
+
+                _ ->
+                    Nothing
+        )
+        subs
+
+
+backMessages : List (MySub msg) -> List msg
+backMessages subs =
+    List.filterMap
+        (\sub ->
+            case sub of
+                OnBack toMsg ->
+                    Just (toMsg ())
+
+                _ ->
+                    Nothing
+        )
+        subs
+
+
+
+-- HELPERS
+
+
+emptyArgs : Encode.Value
+emptyArgs =
+    Encode.object []

@@ -1,0 +1,233 @@
+effect module Native.AppShell where { command = MyCmd, subscription = MySub } exposing
+    ( StatusBarStyle(..), ColorScheme(..)
+    , setStatusBarStyle
+    , onColorSchemeChange
+    )
+
+{-| App-chrome control — the `canopy/navigation` capability's shell half.
+
+Built on `canopy/native`'s `Native.Module`, this controls the OS chrome around your app and
+reacts to the system theme. It has a `subscription` (the live color scheme), so it is an
+`effect module`, exactly like `canopy/billing`: the chrome write is a `Cmd` on
+`Native.Module.call`, and the theme feed is a `Sub` on `Native.Module.callStreaming`. Pure
+JSON; nothing binary crosses.
+
+  - [`setStatusBarStyle`](#setStatusBarStyle) — set the status-bar icon contrast (light icons
+    for a dark bar, dark icons for a light bar). Android `WindowInsetsController` /
+    `SYSTEM_UI_FLAG_LIGHT_STATUS_BAR`; iOS `preferredStatusBarStyle`.
+  - [`onColorSchemeChange`](#onColorSchemeChange) — the system light/dark setting, primed on
+    subscribe and re-emitted whenever the user flips the OS theme. Drive your palette from it.
+
+The host module is `com.canopyhost.modules.AppShellModule` (Android). On iOS these map to an
+`AppShell` `NativeModule` over `UIApplication` / `UITraitCollection`.
+
+    import Native.AppShell as Shell
+
+    subscriptions model =
+        Shell.onColorSchemeChange SchemeChanged
+
+    update msg model =
+        case msg of
+            SchemeChanged scheme ->
+                ( { model | scheme = scheme }
+                , Shell.setStatusBarStyle (barStyleFor scheme)
+                )
+
+    barStyleFor scheme =
+        case scheme of
+            Shell.Dark  -> Shell.LightContent   -- light icons on a dark bar
+            Shell.Light -> Shell.DarkContent
+
+@docs StatusBarStyle, ColorScheme
+@docs setStatusBarStyle
+@docs onColorSchemeChange
+
+-}
+
+import Json.Decode as Decode
+import Json.Encode as Encode
+import Native.Module as NM
+import Process
+import Task exposing (Task)
+
+
+
+-- TYPES
+
+
+{-| The contrast of the status-bar content (the icons/clock), NOT the bar's background:
+
+  - `LightContent` — light (white) icons, for a DARK status-bar background.
+  - `DarkContent` — dark (black) icons, for a LIGHT status-bar background.
+-}
+type StatusBarStyle
+    = LightContent
+    | DarkContent
+
+
+{-| The system-wide appearance setting. -}
+type ColorScheme
+    = Light
+    | Dark
+
+
+
+-- DECODERS (internal)
+
+
+colorSchemeDecoder : Decode.Decoder ColorScheme
+colorSchemeDecoder =
+    Decode.field "scheme" Decode.string
+        |> Decode.andThen
+            (\s ->
+                case s of
+                    "dark" ->
+                        Decode.succeed Dark
+
+                    "light" ->
+                        Decode.succeed Light
+
+                    _ ->
+                        Decode.fail ("unknown color scheme: " ++ s)
+            )
+
+
+
+-- COMMANDS
+
+
+{-| Set the status-bar content contrast. A no-op on platforms without a controllable status
+bar. The result is unit and discarded. -}
+setStatusBarStyle : StatusBarStyle -> Cmd msg
+setStatusBarStyle style =
+    command (SetStatusBar style)
+
+
+styleToString : StatusBarStyle -> String
+styleToString style =
+    case style of
+        LightContent ->
+            "light"
+
+        DarkContent ->
+            "dark"
+
+
+
+-- SUBSCRIPTIONS
+
+
+{-| Subscribe to the system light/dark setting. The current scheme is delivered immediately on
+subscribe, then on every OS theme change. -}
+onColorSchemeChange : (ColorScheme -> msg) -> Sub msg
+onColorSchemeChange toMsg =
+    subscription (OnScheme toMsg)
+
+
+
+-- EFFECT MANAGER PLUMBING (one streaming channel + one one-shot Cmd; mirrors Billing.can)
+
+
+type MyCmd msg
+    = SetStatusBar StatusBarStyle
+
+
+cmdMap : (a -> b) -> MyCmd a -> MyCmd b
+cmdMap _ (SetStatusBar style) =
+    SetStatusBar style
+
+
+type MySub msg
+    = OnScheme (ColorScheme -> msg)
+
+
+subMap : (a -> b) -> MySub a -> MySub b
+subMap func (OnScheme toMsg) =
+    OnScheme (toMsg >> func)
+
+
+
+-- STATE
+
+
+type alias State msg =
+    { sub : Maybe Process.Id
+    , subs : List (MySub msg)
+    }
+
+
+init : Task Never (State msg)
+init =
+    Task.succeed (State Nothing [])
+
+
+type alias MyRouter msg =
+    Platform.Router msg SelfMsg
+
+
+type alias SelfMsg =
+    Decode.Value
+
+
+onEffects : MyRouter msg -> List (MyCmd msg) -> List (MySub msg) -> State msg -> Task Never (State msg)
+onEffects router cmds subs state =
+    runCmds router cmds
+        |> Task.andThen (\_ -> updateSub router subs state)
+
+
+runCmds : MyRouter msg -> List (MyCmd msg) -> Task Never ()
+runCmds router cmds =
+    case cmds of
+        [] ->
+            Task.succeed ()
+
+        (SetStatusBar style) :: rest ->
+            Process.spawn (Task.onError (\_ -> Task.succeed ()) (setStatusBarTask style))
+                |> Task.andThen (\_ -> runCmds router rest)
+
+
+setStatusBarTask : StatusBarStyle -> Task NM.Error ()
+setStatusBarTask style =
+    NM.call "AppShell"
+        "setStatusBarStyle"
+        (Encode.object [ ( "style", Encode.string (styleToString style) ) ])
+        (Decode.succeed ())
+
+
+updateSub : MyRouter msg -> List (MySub msg) -> State msg -> Task Never (State msg)
+updateSub router subs state =
+    case ( subs, state.sub ) of
+        ( [], Just pid ) ->
+            Process.kill pid
+                |> Task.andThen (\_ -> Task.succeed (State Nothing []))
+
+        ( [], Nothing ) ->
+            Task.succeed (State Nothing [])
+
+        ( _, Just _ ) ->
+            Task.succeed { state | subs = subs }
+
+        ( _, Nothing ) ->
+            NM.callStreaming "AppShell" "colorScheme" (Encode.object []) (\v -> Platform.sendToSelf router v)
+                |> Task.map (\pid -> State (Just pid) subs)
+                |> Task.onError (\_ -> Task.succeed { state | subs = subs })
+
+
+
+-- SELF MESSAGES (a streamed scheme event -> every listener)
+
+
+onSelfMsg : MyRouter msg -> SelfMsg -> State msg -> Task Never (State msg)
+onSelfMsg router raw state =
+    case Decode.decodeValue colorSchemeDecoder raw of
+        Ok scheme ->
+            Task.sequence (List.map (sendOne router scheme) state.subs)
+                |> Task.andThen (\_ -> Task.succeed state)
+
+        Err _ ->
+            Task.succeed state
+
+
+sendOne : MyRouter msg -> ColorScheme -> MySub msg -> Task x ()
+sendOne router scheme (OnScheme toMsg) =
+    Platform.sendToApp router (toMsg scheme)

@@ -1,0 +1,140 @@
+module Test.Navigation exposing (main, tests)
+
+{-| Pure-value unit tests for Native.Navigation — runs entirely on Linux, no native, no host. -}
+
+import Basics exposing (..)
+import Native.Navigation as Nav
+import Test exposing (..)
+import Expect
+
+
+type Route
+    = Home
+    | Detail Int
+    | Settings
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Native.Navigation"
+        [ constructTests
+        , pushPopTests
+        , replaceTests
+        , readTests
+        , mapTests
+        ]
+
+
+constructTests : Test
+constructTests =
+    describe "construct"
+        [ test "single has depth 1 and is root" <|
+            \() ->
+                Nav.single Home
+                    |> (\s -> ( Nav.depth s, Nav.isRoot s, Nav.current s ))
+                    |> Expect.equal ( 1, True, Home )
+        , test "fromList sets top + history order" <|
+            \() ->
+                Nav.fromList (Detail 7) [ Home ]
+                    |> Nav.toList
+                    |> Expect.equal [ Detail 7, Home ]
+        ]
+
+
+pushPopTests : Test
+pushPopTests =
+    describe "push / pop"
+        [ test "push makes the new route current and grows depth" <|
+            \() ->
+                Nav.single Home
+                    |> Nav.push Settings
+                    |> (\s -> ( Nav.current s, Nav.depth s ))
+                    |> Expect.equal ( Settings, 2 )
+        , test "pop reveals the route beneath" <|
+            \() ->
+                Nav.single Home
+                    |> Nav.push (Detail 1)
+                    |> Nav.pop
+                    |> Nav.current
+                    |> Expect.equal Home
+        , test "pop on root is a no-op" <|
+            \() ->
+                Nav.single Home
+                    |> Nav.pop
+                    |> Nav.toList
+                    |> Expect.equal [ Home ]
+        , test "popN never goes past the root" <|
+            \() ->
+                Nav.single Home
+                    |> Nav.push (Detail 1)
+                    |> Nav.push Settings
+                    |> Nav.popN 10
+                    |> Nav.toList
+                    |> Expect.equal [ Home ]
+        , test "popN 0 is identity" <|
+            \() ->
+                Nav.single Home
+                    |> Nav.push Settings
+                    |> Nav.popN 0
+                    |> Nav.toList
+                    |> Expect.equal [ Settings, Home ]
+        ]
+
+
+replaceTests : Test
+replaceTests =
+    describe "replace"
+        [ test "replace clears history to a single root" <|
+            \() ->
+                Nav.single Home
+                    |> Nav.push (Detail 1)
+                    |> Nav.replace Settings
+                    |> Nav.toList
+                    |> Expect.equal [ Settings ]
+        , test "replaceTop swaps current but keeps history" <|
+            \() ->
+                Nav.single Home
+                    |> Nav.push (Detail 1)
+                    |> Nav.replaceTop (Detail 2)
+                    |> Nav.toList
+                    |> Expect.equal [ Detail 2, Home ]
+        , test "reset seeds top + history" <|
+            \() ->
+                Nav.reset (Detail 9) [ Home ]
+                    |> Nav.toList
+                    |> Expect.equal [ Detail 9, Home ]
+        ]
+
+
+readTests : Test
+readTests =
+    describe "read"
+        [ test "isRoot is False with history" <|
+            \() ->
+                Nav.single Home
+                    |> Nav.push Settings
+                    |> Nav.isRoot
+                    |> Expect.equal False
+        , test "depth counts the whole stack" <|
+            \() ->
+                Nav.fromList Home [ Settings, Detail 1 ]
+                    |> Nav.depth
+                    |> Expect.equal 3
+        ]
+
+
+mapTests : Test
+mapTests =
+    describe "map"
+        [ test "map transforms every route" <|
+            \() ->
+                Nav.fromList 1 [ 2, 3 ]
+                    |> Nav.map (\n -> n * 10)
+                    |> Nav.toList
+                    |> Expect.equal [ 10, 20, 30 ]
+        ]

@@ -1,0 +1,106 @@
+module Native.Navigation.Stack exposing (Config, stack)
+
+{-| A pure-MVU stack navigator over `NavStack` (Phase 4, Navigation M0).
+
+The React-Navigation `createNativeStackNavigator` shape, built entirely over the primitives
+`canopy/native` already ships — zero host code. It renders a header bar (a back chevron when the
+stack is deeper than its root, plus the current route's title) above the current route's screen.
+Navigation state lives in the app's Elm model as a `NavStack route`; this function only renders it.
+
+    type Route = Home | Detail Int
+    type Msg = Back | …
+
+    view model =
+        Stack.stack
+            { screen = viewScreen          -- Route -> Node Msg
+            , title = routeTitle           -- Route -> String
+            , back = Back                   -- dispatched when the header back is tapped
+            }
+            model.nav                       -- NavStack Route
+
+The native header bar, 60fps push/pop transitions, and gesture-back are Navigation M2/M4 (host-owned);
+this M0 proves the whole library shape with a plain `Native.row` header and direct screen routing.
+
+@docs Config, stack
+
+-}
+
+import Css
+import Css.Value as V
+import Native
+import Native.Attributes as A
+import Native.Css as Style
+import Native.Events as Events
+import Native.Navigation as Nav exposing (NavStack)
+
+
+{-| How to render a stack of `route`s.
+
+  - `screen` — render a route's screen body.
+  - `title` — the header title for a route.
+  - `back` — the message dispatched when the header back chevron is tapped (the app pops its
+    `NavStack` in `update`).
+
+-}
+type alias Config route msg =
+    { screen : route -> Native.Node msg
+    , title : route -> String
+    , back : msg
+    }
+
+
+{-| Render the current screen of a `NavStack`, under a header bar. -}
+stack : Config route msg -> NavStack route -> Native.Node msg
+stack config navStack =
+    Native.column
+        (Style.css [ flexOne ])
+        [ viewHeader config navStack
+        , Native.view
+            (Style.css [ flexOne ])
+            [ config.screen (Nav.current navStack) ]
+        ]
+
+
+viewHeader : Config route msg -> NavStack route -> Native.Node msg
+viewHeader config navStack =
+    Native.row
+        (Style.css
+            [ Css.height (V.px 56)
+            , Css.alignItems V.center
+            , Css.padding (V.px 12)
+            , Css.gap (V.px 10)
+            , Css.backgroundColor (V.hex "#1A1A1E")
+            ]
+        )
+        (if Nav.isRoot navStack then
+            [ viewTitle (config.title (Nav.current navStack)) ]
+
+         else
+            [ viewBack config.back
+            , viewTitle (config.title (Nav.current navStack))
+            ]
+        )
+
+
+viewBack : msg -> Native.Node msg
+viewBack back =
+    Native.view
+        (Style.css [ Css.padding (V.px 4) ]
+            ++ [ A.testID "nav-back", Events.onPress back ]
+        )
+        [ Native.text
+            (Style.css [ Css.fontSize (V.px 24), Css.color (V.hex "#FFFFFF") ])
+            "‹"
+        ]
+
+
+viewTitle : String -> Native.Node msg
+viewTitle t =
+    Native.text
+        (Style.css [ Css.fontSize (V.px 18), Css.color (V.hex "#FFFFFF") ])
+        t
+
+
+flexOne : Css.Style
+flexOne =
+    Css.flex (V.num 1) (V.num 1) (V.px 0)
