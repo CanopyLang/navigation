@@ -14,7 +14,9 @@
 //                      The level is bucketed from the Android TRIM_MEMORY_* constants so the
 //                      Canopy side sees a small, stable taxonomy.
 //   • backPressed    — MainActivity owns an OnBackPressedCallback (ComponentActivity's
-//                      OnBackPressedDispatcher). While enabled it INTERCEPTS the hardware/gesture
+//                      OnBackPressedDispatcher); we hand it our onBackPressed as the handler
+//                      (enableBackInterception(Runnable)), so the host never imports this
+//                      package. While enabled it INTERCEPTS the hardware/gesture
 //                      back, emits {} on this channel, and consumes the event (the app decides
 //                      what to do — pop a NavStack, close a sheet). To let the system handle it
 //                      (finish the activity), the app calls allowDefaultBack.
@@ -32,7 +34,8 @@
 // Wire contract (must match lifecycle.js / Native.Lifecycle.can):
 //   appState         (stream) -> {"state":"foreground"|"background"}
 //   memoryPressure   (stream) -> {"level":"moderate"|"low"|"critical"}
-//   backPressed      (stream) -> {}
+//   backPressed      (stream) -> {"seq":N}   (N counts presses; process-lived)
+//   backSeq          (one-shot){} -> {"seq":N}  (the current N; the subscriber drops seq <= it)
 //   allowDefaultBack (one-shot){} -> null   (re-dispatches the current back press to the system)
 
 package com.canopyhost.modules;
@@ -60,7 +63,13 @@ public final class LifecycleModule {
   // dropped, and re-subscribed many times; the observer is registered once).
   private static boolean appStateObserved = false;
   private static boolean memoryObserved = false;
-  private static boolean backObserved = false;
+  // Back interception is per ACTIVITY (MainActivity owns the callback), so remember which
+  // activity it was enabled on: after a recreate in the same process the new one needs it too.
+  private static java.lang.ref.WeakReference<MainActivity> backObservedOn = new java.lang.ref.WeakReference<>(null);
+  // Counts intercepted back presses. Each event carries it, and "backSeq" returns the current
+  // value, so a subscriber drops the host's cached-last-event replay (an old press would
+  // otherwise reach a fresh runtime as a new one and could finish the activity at boot).
+  private static long backSeq = 0;
 
   /** Entry point the C++ StreamingJniModule calls. For a streaming channel it arrives with a
    *  sentinel callId="" (first-subscriber notify): we register the OS observer and DO NOT
@@ -72,6 +81,7 @@ public final class LifecycleModule {
         case "memoryPressure":  ensureMemoryObserver();   break;        // notify only, no resolve
         case "backPressed":     ensureBackObserver();     break;        // notify only, no resolve
         case "allowDefaultBack": doAllowDefaultBack(callId); break;     // one-shot Cmd
+        case "backSeq":         resolve(callId, backSeqJson()); break; // one-shot query
         default:
           if (callId != null && !callId.isEmpty()) {
             reject(callId, "module_not_found", "Lifecycle." + method);
@@ -152,18 +162,23 @@ public final class LifecycleModule {
 
   private static void ensureBackObserver() {
     runOnMain(() -> {
-      if (backObserved) { return; }
       MainActivity activity = MainActivity.current();
-      if (activity == null) { return; }
-      backObserved = true;
-      activity.enableBackInterception();  // installs / enables the OnBackPressedCallback
+      if (activity == null || backObservedOn.get() == activity) { return; }
+      backObservedOn = new java.lang.ref.WeakReference<>(activity);
+      // installs / enables the host's OnBackPressedCallback; presses come back to onBackPressed
+      activity.enableBackInterception(LifecycleModule::onBackPressed);
     });
   }
 
   /** Called by MainActivity's OnBackPressedCallback (on the main thread) when an intercepted
    *  back press fires. Emits an empty event on the backPressed channel; the app reacts. */
-  public static void onBackPressed() {
-    StreamingBridge.emit(MODULE, "backPressed", "{}");
+  public static synchronized void onBackPressed() {
+    backSeq++;
+    StreamingBridge.emit(MODULE, "backPressed", backSeqJson());
+  }
+
+  private static synchronized String backSeqJson() {
+    return "{\"seq\":" + backSeq + "}";
   }
 
   // ---- allowDefaultBack (one-shot Cmd) --------------------------------------

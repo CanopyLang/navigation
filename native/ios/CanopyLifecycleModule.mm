@@ -67,6 +67,13 @@
          handler:^(NSString *args, NSString *callId, CanopyComplete complete) {
            CanopyResolveNull(complete);
          }];
+
+  // One-shot: the back-press counter the Canopy side uses to drop a replayed press. iOS never
+  // emits backPressed, so it stays 0.
+  [self onMethod:@"backSeq"
+         handler:^(NSString *args, NSString *callId, CanopyComplete complete) {
+           CanopyResolve(complete, @{ @"seq": @0 });
+         }];
 }
 
 - (void)onFirstSubscriber:(NSString *)channel args:(NSString *)argsJson {

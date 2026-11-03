@@ -207,14 +207,26 @@ subMap func sub =
 type alias State msg =
     { appStatePid : Maybe Process.Id
     , memoryPid : Maybe Process.Id
-    , backPid : Maybe Process.Id
+    , back : BackStream
+    , backFloor : Int
     , subs : List (MySub msg)
     }
 
 
+{-| The back stream opens in two steps: ask the host for its back-press counter, then
+subscribe and drop every press numbered at or below it. The host replays a channel's last
+event to a new subscriber, so without the floor a press that closed a previous runtime (same
+process, recreated activity) would reach this one at boot as a fresh press.
+-}
+type BackStream
+    = BackClosed
+    | BackOpening
+    | BackOpen Process.Id
+
+
 init : Task Never (State msg)
 init =
-    Task.succeed (State Nothing Nothing Nothing [])
+    Task.succeed (State Nothing Nothing BackClosed 0 [])
 
 
 type alias MyRouter msg =
@@ -230,6 +242,7 @@ type SelfMsg
     = AppStateEvent Decode.Value
     | MemoryEvent Decode.Value
     | BackEvent Decode.Value
+    | BackFloor Int
 
 
 onEffects : MyRouter msg -> List (MyCmd msg) -> List (MySub msg) -> State msg -> Task Never (State msg)
@@ -275,12 +288,13 @@ updateSubs router subs state =
                 ensure router "memoryPressure" MemoryEvent wantMemory state.memoryPid
                     |> Task.andThen
                         (\memPid ->
-                            ensure router "backPressed" BackEvent wantBack state.backPid
+                            ensureBack router wantBack state.back
                                 |> Task.map
-                                    (\backPid ->
+                                    (\back ->
                                         { appStatePid = appPid
                                         , memoryPid = memPid
-                                        , backPid = backPid
+                                        , back = back
+                                        , backFloor = state.backFloor
                                         , subs = subs
                                         }
                                     )
@@ -303,6 +317,29 @@ ensure router method tag wanted running =
                 |> Task.andThen (\_ -> Task.succeed Nothing)
 
         ( _, kept ) ->
+            Task.succeed kept
+
+
+{-| Like `ensure`, for the back stream. The counter query is a host call, so it runs in its own
+process and answers with `BackFloor` (the manager never waits on a host call itself). A query
+that fails (an older host without `backSeq`) gives floor -1: every press is delivered. -}
+ensureBack : MyRouter msg -> Bool -> BackStream -> Task Never BackStream
+ensureBack router wanted back =
+    case ( wanted, back ) of
+        ( True, BackClosed ) ->
+            Process.spawn
+                (NM.call "Lifecycle" "backSeq" emptyArgs (Decode.field "seq" Decode.int)
+                    |> Task.onError (\_ -> Task.succeed -1)
+                    |> Task.andThen (\n -> Platform.sendToSelf router (BackFloor n))
+                )
+                |> Task.map (\_ -> BackOpening)
+
+        ( False, BackOpen pid ) ->
+            Process.kill pid
+                |> Task.map (\_ -> BackClosed)
+
+        ( _, kept ) ->
+            -- Opening and no longer wanted: BackFloor sees no listeners and stays closed.
             Task.succeed kept
 
 
@@ -354,10 +391,30 @@ onSelfMsg router selfMsg state =
         MemoryEvent raw ->
             fanOut router state (Decode.decodeValue memoryLevelDecoder raw) (memoryMessage state.subs)
 
-        BackEvent _ ->
-            -- Back carries no payload; deliver unit to every back listener.
-            sendAll router (backMessages state.subs)
-                |> Task.andThen (\_ -> Task.succeed state)
+        BackFloor n ->
+            if List.any isBack state.subs then
+                NM.callStreaming "Lifecycle" "backPressed" emptyArgs (\v -> Platform.sendToSelf router (BackEvent v))
+                    |> Task.map (\pid -> { state | back = BackOpen pid, backFloor = n })
+                    |> Task.onError (\_ -> Task.succeed { state | back = BackClosed })
+
+            else
+                Task.succeed { state | back = BackClosed }
+
+        BackEvent raw ->
+            -- Deliver unit to every back listener, unless it is a replay of a press numbered at
+            -- or below the floor. An event without a number (an older host) is delivered.
+            case Decode.decodeValue (Decode.field "seq" Decode.int) raw of
+                Ok seq ->
+                    if seq <= state.backFloor then
+                        Task.succeed state
+
+                    else
+                        sendAll router (backMessages state.subs)
+                            |> Task.map (\_ -> { state | backFloor = seq })
+
+                _ ->
+                    sendAll router (backMessages state.subs)
+                        |> Task.andThen (\_ -> Task.succeed state)
 
 
 {-| Decode-then-fan-out: if the event decoded, send the produced messages to the app; on a

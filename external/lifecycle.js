@@ -19,7 +19,8 @@
 // THE WIRE CONTRACT (host module "Lifecycle"):
 //   appState         (stream)  args {} -> {"state":"foreground"|"background"}   (primed on subscribe)
 //   memoryPressure   (stream)  args {} -> {"level":"moderate"|"low"|"critical"}
-//   backPressed      (stream)  args {} -> {}                                    (one per back press)
+//   backPressed      (stream)  args {} -> {"seq":N}                             (one per back press)
+//   backSeq          (one-shot)args {} -> {"seq":N}   (current N; the subscriber drops seq <= it)
 //   allowDefaultBack (one-shot)args {} -> null
 // Every stream is open-ended (no terminal {"$done":true}); it ends only on unsubscribe
 // (Process.kill -> __canopy_cancel). Nothing binary ever crosses — lifecycle is pure JSON.
@@ -36,6 +37,7 @@ function _Lifecycle_installMock(bus) {
     // handler(method, args, resolve) and resolve(errJson, resultJson) mirrors __canopy_resolve.
     // For streaming, the harness keeps the row alive across multiple resolve('', eventJson).
     var streams = { appState: [], memoryPressure: [], backPressed: [] };
+    var backSeq = 0;
 
     function pushTo(channel, json) {
         var sinks = streams[channel] || [];
@@ -59,6 +61,8 @@ function _Lifecycle_installMock(bus) {
                     return;
                 case 'allowDefaultBack':
                     return resolve('', 'null');
+                case 'backSeq':
+                    return resolve('', JSON.stringify({ seq: backSeq }));
                 default:
                     return resolve(JSON.stringify({ code: 'module_not_found', message: 'Lifecycle.' + method }), '');
             }
@@ -71,7 +75,7 @@ function _Lifecycle_installMock(bus) {
     return {
         pushAppState: function (state) { pushTo('appState', JSON.stringify({ state: state })); },
         pushMemory: function (level) { pushTo('memoryPressure', JSON.stringify({ level: level })); },
-        pushBack: function () { pushTo('backPressed', '{}'); }
+        pushBack: function () { backSeq++; pushTo('backPressed', JSON.stringify({ seq: backSeq })); }
     };
 }
 
