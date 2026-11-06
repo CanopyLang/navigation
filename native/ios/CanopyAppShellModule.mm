@@ -1,4 +1,4 @@
-// CanopyAppShellModule.mm — the iOS host module behind canopy/navigation's Native.AppShell
+// CanopyAppShellModule.mm — the iOS host module behind canopy/navigation's AppShell
 // (module "AppShell"). The iOS analog of android/.../modules/AppShellModule.java. Two surfaces:
 //   • setStatusBarStyle — one-shot Cmd: set the status-bar icon contrast on the host window.
 //   • colorScheme       — streaming Sub: the system light/dark setting.
@@ -18,7 +18,7 @@
 // THREADING: window/VC reads and the status-bar update run on the main queue;
 // -emitOnChannel:event: is safe from any thread. The trait notification is posted on main.
 //
-// Wire contract (must match appshell.js / Native.AppShell.can and AppShellModule.java):
+// Wire contract (must match appshell.js / AppShell.can and AppShellModule.java):
 //   setStatusBarStyle (one-shot) {"style":"light"|"dark"} -> null
 //   colorScheme       (stream)                            -> {"scheme":"light"|"dark"}
 

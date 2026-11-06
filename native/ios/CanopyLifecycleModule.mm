@@ -1,4 +1,4 @@
-// CanopyLifecycleModule.mm — the iOS host module behind canopy/navigation's Native.Lifecycle
+// CanopyLifecycleModule.mm — the iOS host module behind canopy/navigation's Lifecycle
 // (module "Lifecycle"). The iOS analog of android/.../modules/LifecycleModule.java.
 //
 // appState / memoryPressure / backPressed are live SUBSCRIPTIONS, so this subclasses

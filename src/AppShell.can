@@ -1,4 +1,4 @@
-effect module Native.AppShell where { command = MyCmd, subscription = MySub } exposing
+effect module AppShell where { command = MyCmd, subscription = MySub } exposing
     ( StatusBarStyle(..), ColorScheme(..)
     , setStatusBarStyle
     , onColorSchemeChange
@@ -21,7 +21,7 @@ JSON; nothing binary crosses.
 The host module is `com.canopyhost.modules.AppShellModule` (Android). On iOS these map to an
 `AppShell` `NativeModule` over `UIApplication` / `UITraitCollection`.
 
-    import Native.AppShell as Shell
+    import AppShell as Shell
 
     subscriptions model =
         Shell.onColorSchemeChange SchemeChanged

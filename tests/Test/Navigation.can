@@ -1,9 +1,9 @@
 module Test.Navigation exposing (main, tests)
 
-{-| Pure-value unit tests for Native.Navigation — runs entirely on Linux, no native, no host. -}
+{-| Pure-value unit tests for Navigation — runs entirely on Linux, no native, no host. -}
 
 import Basics exposing (..)
-import Native.Navigation as Nav
+import Navigation as Nav
 import Test exposing (..)
 import Expect
 
@@ -21,7 +21,7 @@ main =
 
 tests : Test
 tests =
-    describe "Native.Navigation"
+    describe "Navigation"
         [ constructTests
         , pushPopTests
         , replaceTests

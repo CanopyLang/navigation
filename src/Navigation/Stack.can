@@ -1,4 +1,4 @@
-module Native.Navigation.Stack exposing (Config, stack)
+module Navigation.Stack exposing (Config, stack)
 
 {-| A pure-MVU stack navigator over `NavStack` (Phase 4, Navigation M0).
 
@@ -31,7 +31,7 @@ import Native
 import Native.Attributes as A
 import Native.Css as Style
 import Native.Events as Events
-import Native.Navigation as Nav exposing (NavStack)
+import Navigation as Nav exposing (NavStack)
 
 
 {-| How to render a stack of `route`s.

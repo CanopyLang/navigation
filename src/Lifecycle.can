@@ -1,4 +1,4 @@
-effect module Native.Lifecycle where { command = MyCmd, subscription = MySub } exposing
+effect module Lifecycle where { command = MyCmd, subscription = MySub } exposing
     ( AppState(..), MemoryLevel(..)
     , appState, memoryPressure, onBackPressed
     , allowDefaultBack
@@ -19,15 +19,15 @@ payload is small JSON.
   - [`memoryPressure`](#memoryPressure) — the OS asking you to free memory (Android
     `onTrimMemory`; iOS `didReceiveMemoryWarning`). Drop image caches / large blobs here.
   - [`onBackPressed`](#onBackPressed) — the Android hardware/gesture back. While you subscribe,
-    back is INTERCEPTED and routed to your `update` (typically a `Native.Navigation.pop`); to
+    back is INTERCEPTED and routed to your `update` (typically a `Navigation.pop`); to
     let the system handle it (leave the app), call [`allowDefaultBack`](#allowDefaultBack).
 
 The host module is `com.canopyhost.modules.LifecycleModule` (Android). On iOS these map to a
 `Lifecycle` `NativeModule` over the equivalent UIKit notifications. The current value is primed
 on subscribe, so a fresh subscriber gets the right state at once without waiting for a change.
 
-    import Native.Lifecycle as Life
-    import Native.Navigation as Nav
+    import Lifecycle as Life
+    import Navigation as Nav
 
     subscriptions model =
         Sub.batch

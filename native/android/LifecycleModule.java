@@ -1,9 +1,9 @@
-// LifecycleModule.java — the Android host module behind canopy/navigation's Native.Lifecycle
+// LifecycleModule.java — the Android host module behind canopy/navigation's Lifecycle
 // (module "Lifecycle"). App-state, memory pressure, and hardware/gesture back are all live
 // SUBSCRIPTIONS, so the C++ side is a canopy::StreamingJniModule (not the erase-on-resolve
 // JniModule path), and we push events through StreamingBridge.emit(...). One method —
 // allowDefaultBack — is a one-shot Cmd delegated here over the standard JNI-module path and
-// resolved via CanopyHostJni.resolveModule.
+// resolved via ModuleReply (the host runtime).
 //
 // WHAT EACH CHANNEL OBSERVES:
 //   • appState       — ProcessLifecycleOwner: ON_START -> foreground, ON_STOP -> background.
@@ -28,10 +28,10 @@
 // lived); the C++ side simply stops having sinks to emit to when the last Sub goes away.
 //
 // THREADING: ProcessLifecycleOwner + onTrimMemory + the back callback all fire on the MAIN
-// thread; StreamingBridge.emit / CanopyHostJni.resolveModule hop onto the JS thread internally,
+// thread; StreamingBridge.emit / ModuleReply hop onto the JS thread internally,
 // so calling them from the main thread is safe. We register observers on the main thread.
 //
-// Wire contract (must match lifecycle.js / Native.Lifecycle.can):
+// Wire contract (must match lifecycle.js / Lifecycle.can):
 //   appState         (stream) -> {"state":"foreground"|"background"}
 //   memoryPressure   (stream) -> {"level":"moderate"|"low"|"critical"}
 //   backPressed      (stream) -> {"seq":N}   (N counts presses; process-lived)
@@ -50,7 +50,7 @@ import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.ProcessLifecycleOwner;
 
-import com.canopyhost.CanopyHostJni;
+import com.canopyhost.ModuleReply;
 import com.canopyhost.MainActivity;
 
 public final class LifecycleModule {
@@ -81,16 +81,12 @@ public final class LifecycleModule {
         case "memoryPressure":  ensureMemoryObserver();   break;        // notify only, no resolve
         case "backPressed":     ensureBackObserver();     break;        // notify only, no resolve
         case "allowDefaultBack": doAllowDefaultBack(callId); break;     // one-shot Cmd
-        case "backSeq":         resolve(callId, backSeqJson()); break; // one-shot query
+        case "backSeq":         ModuleReply.ok(callId, backSeqJson()); break; // one-shot query
         default:
-          if (callId != null && !callId.isEmpty()) {
-            reject(callId, "module_not_found", "Lifecycle." + method);
-          }
+          ModuleReply.err(callId, "module_not_found", "Lifecycle." + method);
       }
     } catch (Throwable t) {
-      if (callId != null && !callId.isEmpty()) {
-        reject(callId, "rejected", String.valueOf(t.getMessage()));
-      }
+      ModuleReply.err(callId, "rejected", String.valueOf(t.getMessage()));
     }
   }
 
@@ -190,7 +186,7 @@ public final class LifecycleModule {
     runOnMain(() -> {
       MainActivity activity = MainActivity.current();
       if (activity != null) { activity.allowDefaultBack(); }
-      resolve(callId, "null");
+      ModuleReply.ok(callId);
     });
   }
 
@@ -199,18 +195,6 @@ public final class LifecycleModule {
   private static void runOnMain(Runnable r) {
     if (Looper.myLooper() == Looper.getMainLooper()) { r.run(); }
     else { MAIN.post(r); }
-  }
-
-  private static void resolve(String callId, String resultJson) {
-    if (callId == null || callId.isEmpty()) { return; }
-    CanopyHostJni.resolveModule(callId, "", resultJson);  // "" err => success
-  }
-
-  private static void reject(String callId, String code, String message) {
-    if (callId == null || callId.isEmpty()) { return; }
-    String safe = message == null ? "" : message.replace("\"", "'");
-    CanopyHostJni.resolveModule(callId,
-        "{\"code\":\"" + code + "\",\"message\":\"" + safe + "\"}", "");
   }
 
   private LifecycleModule() {}

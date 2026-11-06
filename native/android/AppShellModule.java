@@ -1,8 +1,8 @@
-// AppShellModule.java — the Android host module behind canopy/navigation's Native.AppShell
+// AppShellModule.java — the Android host module behind canopy/navigation's AppShell
 // (module "AppShell"). Two surfaces:
 //   • setStatusBarStyle — one-shot Cmd: set the status-bar icon contrast (light vs. dark icons)
 //     on the Activity window. Delegated here over the standard JNI-module path; resolved via
-//     CanopyHostJni.resolveModule.
+//     ModuleReply (the host runtime).
 //   • colorScheme       — streaming Sub: the system light/dark setting. Backed by the C++
 //     canopy::StreamingJniModule (like Lifecycle), pushed via StreamingBridge.emit. The first
 //     subscriber lazily registers a uiMode observer; we also prime the current scheme.
@@ -19,7 +19,7 @@
 // fires on the main thread; StreamingBridge.emit / resolveModule hop to the JS thread
 // internally. Safe.
 //
-// Wire contract (must match appshell.js / Native.AppShell.can):
+// Wire contract (must match appshell.js / AppShell.can):
 //   setStatusBarStyle (one-shot) {"style":"light"|"dark"} -> null
 //   colorScheme       (stream)                            -> {"scheme":"light"|"dark"}
 
@@ -35,7 +35,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsetsController;
 
-import com.canopyhost.CanopyHostJni;
+import com.canopyhost.ModuleReply;
 import com.canopyhost.MainActivity;
 
 import org.json.JSONObject;
@@ -55,14 +55,10 @@ public final class AppShellModule {
         case "colorScheme":       ensureColorSchemeObserver(); break;        // notify only
         case "setStatusBarStyle": doSetStatusBarStyle(argsJson, callId); break;
         default:
-          if (callId != null && !callId.isEmpty()) {
-            reject(callId, "module_not_found", "AppShell." + method);
-          }
+          ModuleReply.err(callId, "module_not_found", "AppShell." + method);
       }
     } catch (Throwable t) {
-      if (callId != null && !callId.isEmpty()) {
-        reject(callId, "rejected", String.valueOf(t.getMessage()));
-      }
+      ModuleReply.err(callId, "rejected", String.valueOf(t.getMessage()));
     }
   }
 
@@ -78,7 +74,7 @@ public final class AppShellModule {
 
     MainActivity activity = MainActivity.current();
     if (activity == null) {
-      reject(callId, "rejected", "AppShell: no foreground activity");
+      ModuleReply.err(callId, "rejected", "AppShell: no foreground activity");
       return;
     }
     activity.runOnUiThread(() -> {
@@ -102,9 +98,9 @@ public final class AppShellModule {
           }
           decor.setSystemUiVisibility(flags);
         }
-        resolve(callId, "null");
+        ModuleReply.ok(callId);
       } catch (Throwable t) {
-        reject(callId, "rejected", "AppShell.setStatusBarStyle: " + t.getMessage());
+        ModuleReply.err(callId, "rejected", "AppShell.setStatusBarStyle: " + t.getMessage());
       }
     });
   }
@@ -143,18 +139,6 @@ public final class AppShellModule {
   private static void runOnMain(Runnable r) {
     if (Looper.myLooper() == Looper.getMainLooper()) { r.run(); }
     else { MAIN.post(r); }
-  }
-
-  private static void resolve(String callId, String resultJson) {
-    if (callId == null || callId.isEmpty()) { return; }
-    CanopyHostJni.resolveModule(callId, "", resultJson);
-  }
-
-  private static void reject(String callId, String code, String message) {
-    if (callId == null || callId.isEmpty()) { return; }
-    String safe = message == null ? "" : message.replace("\"", "'");
-    CanopyHostJni.resolveModule(callId,
-        "{\"code\":\"" + code + "\",\"message\":\"" + safe + "\"}", "");
   }
 
   private AppShellModule() {}

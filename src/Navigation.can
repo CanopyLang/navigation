@@ -1,4 +1,4 @@
-module Native.Navigation exposing
+module Navigation exposing
     ( NavStack, Transition(..)
     , single, fromList
     , push, pop, popN, replace, replaceTop, reset
@@ -12,17 +12,17 @@ A `NavStack route` is just a non-empty stack of route values you define (a custo
 record, a String — whatever your app routes on). Navigation is ordinary `update`: you keep a
 `NavStack` in your model and transform it with `push`/`pop`/`replace`. There is no router,
 no effect, no native call — pushing a screen is as referentially transparent as appending to
-a list. The host-side back button (`Native.Lifecycle.backPressed`) typically maps to a `pop`;
+a list. The host-side back button (`Lifecycle.backPressed`) typically maps to a `pop`;
 this module never talks to the host itself.
 
 Why a non-empty stack: an app is always *somewhere*, so there is always a `current` route.
 `pop` on a single-element stack is a no-op (you cannot pop the root) — model "leave the app"
-with `Native.Lifecycle.allowDefaultBack`, not by emptying the stack.
+with `Lifecycle.allowDefaultBack`, not by emptying the stack.
 
 The `Transition` tag is advisory metadata a renderer may read to pick an animation; the stack
 itself is animation-agnostic.
 
-    import Native.Navigation as Nav
+    import Navigation as Nav
 
     type Route = Home | Detail Int | Settings
 
@@ -164,7 +164,7 @@ toList (NavStack top rest) =
 
 
 {-| Whether the stack is at its root (nothing to pop). When this is `True`, a back press
-should fall through to the system (`Native.Lifecycle.allowDefaultBack`) rather than `pop`. -}
+should fall through to the system (`Lifecycle.allowDefaultBack`) rather than `pop`. -}
 isRoot : NavStack route -> Bool
 isRoot (NavStack _ rest) =
     List.isEmpty rest

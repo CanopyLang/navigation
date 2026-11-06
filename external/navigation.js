@@ -1,6 +1,6 @@
-// canopy/navigation — Native.Navigation external FFI shim. INTENTIONALLY EMPTY of behavior.
+// canopy/navigation — Navigation external FFI shim. INTENTIONALLY EMPTY of behavior.
 //
-// Native.Navigation is a PURE-VALUE module — a non-empty NavStack with push/pop/replace, all
+// Navigation is a PURE-VALUE module — a non-empty NavStack with push/pop/replace, all
 // ordinary Canopy data and `update` logic. It makes NO native call, declares NO `foreign
 // import`, and needs NO host module. It is fully unit-testable on Linux with canopy/test.
 //

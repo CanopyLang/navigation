@@ -1,4 +1,4 @@
-// canopy/navigation — Native.Lifecycle external FFI shim.
+// canopy/navigation — Lifecycle external FFI shim.
 //
 // IMPORTANT: src/Native/Lifecycle.can does NOT `foreign import` this file. Every native call it
 // makes goes through `Native.Module` (canopy/native's external/native-module.js): the generic

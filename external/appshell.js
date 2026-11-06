@@ -1,4 +1,4 @@
-// canopy/navigation — Native.AppShell external FFI shim.
+// canopy/navigation — AppShell external FFI shim.
 //
 // IMPORTANT: src/Native/AppShell.can does NOT `foreign import` this file. Every native call it
 // makes goes through `Native.Module` (canopy/native's external/native-module.js): the generic
